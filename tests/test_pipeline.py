@@ -3,6 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from anyio import sleep
 
 from coredis._concurrency import gather
 from coredis.client.basic import Redis
@@ -308,6 +309,24 @@ class TestPipeline:
 
 @targets("redis_basic", "dragonfly", "valkey")
 class TestPipelineConnection:
+    async def test_concurrent_pipe_client_checkouts(self, client: Redis[str], monkeypatch):
+        pool = client.connection_pool
+        in_use = pool.statistics.in_use_connections
+        get_connection = pool.get_connection
+        checkouts = 0
+
+        async def delayed_checkout():
+            nonlocal checkouts
+            checkouts += 1
+            await sleep(0)  # Let the other task attempt acquisition too.
+            return await get_connection()
+
+        monkeypatch.setattr(pool, "get_connection", delayed_checkout)
+        async with client.pipeline(transaction=False) as pipe:
+            await gather(pipe.client.get("a"), pipe.client.get("a"))
+        assert checkouts == 1
+        assert pool.statistics.in_use_connections == in_use
+
     @pytest.mark.parametrize("transaction", [False, True])
     async def test_pipeline_exit_no_exceptions(self, client: Redis[str], transaction: bool):
         await client.set("a", "0")

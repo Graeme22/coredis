@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Any, ClassVar, cast
 
-from anyio import AsyncContextManagerMixin
+from anyio import AsyncContextManagerMixin, Lock
 from deprecated.sphinx import versionchanged
 
 from coredis._telemetry import get_telemetry_provider
@@ -242,6 +242,7 @@ class _PipelineClient(Client[AnyStr]):
             type_adapter=type_adapter,
         )
         self.connection: BaseConnection | None = None
+        self._connection_lock: Lock = Lock()
 
     @asynccontextmanager
     async def __asynccontextmanager__(self) -> AsyncGenerator[Self]:
@@ -253,9 +254,12 @@ class _PipelineClient(Client[AnyStr]):
                 self.connection = None
 
     async def use_connection(self) -> BaseConnection:
-        if not self.connection:
-            self.connection = await self.connection_pool.get_connection()
-        return self.connection
+        if self.connection is not None:
+            return self.connection
+        async with self._connection_lock:
+            if self.connection is None:
+                self.connection = await self.connection_pool.get_connection()
+            return self.connection
 
     async def execute_command(self, command: CommandRequest[R]) -> R:
         """
