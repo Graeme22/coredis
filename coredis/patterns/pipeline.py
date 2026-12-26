@@ -342,13 +342,22 @@ class Pipeline(Client[AnyStr]):
     @asynccontextmanager
     async def __asynccontextmanager__(self) -> AsyncGenerator[Self]:
         async with self._client:
-            await self._watch()
+            # Hand the constructor-supplied watches to watch() so the
+            # WATCH / EXEC / UNWATCH lifecycle lives in a single place. _watches
+            # is cleared before entering so watch()'s "already watching" guard
+            # does not reject the pipeline's own initial watch; the guard still
+            # blocks a nested watch() called inside the pipeline body.
+            watches = self._watches
+            self._watches = None
             try:
-                yield self
-                await self._execute()
+                if watches:
+                    async with self.watch(*watches):
+                        yield self
+                else:
+                    yield self
+                    await self._execute()
             finally:
                 self._complete = True
-                self._unwatch()
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}<{self._client.connection!r}>"
